@@ -24,6 +24,7 @@ provider payloads.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from app.assistant.contract import (
@@ -228,6 +229,37 @@ def _qa_summary(response: AssistantTurnResponse) -> QaOutcomeSummary:
         technical_failure=channel.technical_failure,
         failure_code=None,
     )
+
+
+def iter_chat_sse(result: AssistantChatResponse):
+    """Yield the finished reply as server-sent events.
+
+    The turn is unchanged. Deltas are slices of the stored assistant text, and
+    the last event is the same chat payload the JSON route returns.
+    """
+    text = visible_assistant_text(result)
+    for start in range(0, len(text), 32):
+        yield _sse({"type": "delta", "text": text[start : start + 32]})
+    yield _sse({"type": "done", "reply": result.model_dump(mode="json")})
+
+
+def visible_assistant_text(result: AssistantChatResponse) -> str:
+    if result.route == "clarify" and result.clarification:
+        return result.clarification
+    parts: list[str] = []
+    answer = result.curriculum.answer if result.curriculum is not None else None
+    if isinstance(answer, str) and answer.strip():
+        parts.append(answer.strip())
+    if result.general_text and result.general_text.strip():
+        label = (result.general_label or "General AI assistance").strip()
+        parts.append(f"{label}: {result.general_text.strip()}")
+    if result.route != "clarify" and result.clarification and result.clarification.strip():
+        parts.append(result.clarification.strip())
+    return "\n\n".join(parts)
+
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def _http_response(

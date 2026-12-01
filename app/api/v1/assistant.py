@@ -18,8 +18,9 @@ startup registers the session identity gate and does not fall back to the stub.
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
-from app.assistant.chat import execute_chat, thread_store_path
+from app.assistant.chat import execute_chat, iter_chat_sse, thread_store_path
 from app.assistant.identity import UnauthenticatedTeacherError, authenticate_http_request
 from app.assistant.threads import (
     AssistantThreadStore,
@@ -43,25 +44,33 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 
 @router.post(
     "/chat",
-    response_model=AssistantChatResponse,
+    response_model=None,
     responses={
         404: {"description": "Assistant disabled, or thread not found"},
         401: {"description": "No verified teacher principal"},
         503: {"description": "Thread store unavailable"},
     },
 )
-def chat(payload: AssistantChatRequest, request: Request) -> AssistantChatResponse:
+def chat(payload: AssistantChatRequest, request: Request):
     settings = get_settings()
     if not settings.assistant_enabled:
         raise HTTPException(status_code=404, detail="Not found")
     try:
-        return execute_chat(payload, request, settings=settings)
+        result = execute_chat(payload, request, settings=settings)
     except UnauthenticatedTeacherError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from None
     except ThreadUnavailable:
         raise HTTPException(status_code=404, detail="Thread not found") from None
     except ThreadStoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
+    accept = request.headers.get("accept") or ""
+    if "text/event-stream" not in accept:
+        return result
+    return StreamingResponse(
+        iter_chat_sse(result),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get(
